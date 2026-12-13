@@ -70,6 +70,14 @@ This document records the non-obvious invariants behind dumbllmproxy. It is not 
 
 - SQLite with WAL and foreign keys; capture writes must not block UI reads.
 - Payloads are compressed on disk and decoded on read; older rows remain readable.
+- A stored body that starts with the storage prefix always carries a codec byte. An unknown codec is a read error,
+  never returned as a verbatim body, so an older build fails loudly on data written by a newer one.
+- Within a session, a request body may be stored as a delta against the previous request: it is compressed with a raw
+  zstd dictionary made of that request's body followed by its response body. A full copy is stored at least every 32
+  requests, for requests without a session, and whenever a delta would not be clearly smaller.
+- Stored request bodies stay byte-exact: decoding always returns what was captured (JSON minified, as for every body).
+- Deleting a request first re-encodes the requests that depend on it as full copies, so a delete never breaks another
+  row. Rows further down the chain may keep a stale, too high depth, which only brings the next full copy forward.
 - Do not persist calculated costs, cost explanations, or pricing snapshots.
 - One-time migration scripts are run manually and are not committed.
 

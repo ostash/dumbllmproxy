@@ -40,10 +40,25 @@ var schema = []string{
 		cache_write_tokens INTEGER,
 		reasoning_tokens INTEGER,
 		total_tokens INTEGER,
-		provider_cost REAL
+		provider_cost REAL,
+		request_body_base INTEGER REFERENCES requests(id),
+		request_body_depth INTEGER NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_requests_session_started
 		ON requests(session_id, started_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_requests_started
 		ON requests(started_at)`,
 }
+
+// requestDeltaColumns are added to databases created before request bodies
+// could be delta-encoded. The base reference is a plain REFERENCES (NO ACTION)
+// on purpose: RESTRICT fires per row in the middle of a statement and would
+// stop a whole chain from being deleted at once. The statement-end check still
+// refuses to delete a base that has dependents left.
+var requestDeltaColumns = []struct{ name, ddl string }{
+	{"request_body_base", `ALTER TABLE requests ADD COLUMN request_body_base INTEGER REFERENCES requests(id)`},
+	{"request_body_depth", `ALTER TABLE requests ADD COLUMN request_body_depth INTEGER NOT NULL DEFAULT 0`},
+}
+
+const requestBodyBaseIndex = `CREATE INDEX IF NOT EXISTS idx_requests_body_base
+	ON requests(request_body_base)`

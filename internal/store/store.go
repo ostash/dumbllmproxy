@@ -21,6 +21,7 @@ import (
 type Store struct {
 	db           *sql.DB
 	costResolver CostResolver
+	deltas       deltaCache
 }
 
 // CostFacts are the immutable capture facts used to resolve a request's cost
@@ -263,6 +264,42 @@ func (s *Store) initSchema() error {
 			return fmt.Errorf("init schema: %w", err)
 		}
 	}
+	return s.addRequestDeltaColumns()
+}
+
+// addRequestDeltaColumns upgrades a database created before request bodies
+// could be delta-encoded. It is idempotent and there is no migration framework.
+func (s *Store) addRequestDeltaColumns() error {
+	rows, err := s.db.Query(`PRAGMA table_info(requests)`)
+	if err != nil {
+		return fmt.Errorf("init schema: %w", err)
+	}
+	have := map[string]bool{}
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return fmt.Errorf("init schema: %w", err)
+		}
+		have[name] = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("init schema: %w", err)
+	}
+	for _, col := range requestDeltaColumns {
+		if have[col.name] {
+			continue
+		}
+		if _, err := s.db.Exec(col.ddl); err != nil {
+			return fmt.Errorf("init schema: %w", err)
+		}
+	}
+	if _, err := s.db.Exec(requestBodyBaseIndex); err != nil {
+		return fmt.Errorf("init schema: %w", err)
+	}
 	return nil
 }
 
@@ -289,7 +326,16 @@ func (s *Store) SaveRequest(ctx context.Context, rec *RequestRecord) (int64, err
 		sessionID = &id
 	}
 
-	requestBody := encodeBody(rec.RequestBody)
+	// Delta-encode against the session's previous request; see delta.go.
+	requestText := normalizedBody(rec.RequestBody)
+	var prev *deltaBase
+	if sessionID != nil {
+		var err error
+		if prev, err = s.sessionBase(ctx, tx, *sessionID); err != nil {
+			return 0, err
+		}
+	}
+	request := encodeRequestBody(requestText, prev)
 	responseBody := encodeBody(rec.ResponseBody)
 	rawResponseBody := encodeBody(rec.RawResponseBody)
 
@@ -302,18 +348,18 @@ func (s *Store) SaveRequest(ctx context.Context, rec *RequestRecord) (int64, err
 			streamed, incomplete, has_tool_calls, parser, parse_error, usage_json, pricing,
 			input_tokens, output_tokens, cached_input_tokens, cache_read_tokens,
 			cache_write_tokens, reasoning_tokens, total_tokens,
-			provider_cost
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			provider_cost, request_body_base, request_body_depth
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sessionID, nullString(sessionKey), nullString(rec.Harness),
 		formatTime(rec.StartedAt), nullTime(rec.CompletedAt),
 		rec.Method, rec.Endpoint, rec.Provider, nullString(rec.Model), rec.StatusCode,
 		nullString(rec.RequestContentType), nullString(rec.ResponseContentType), nullString(rec.MetadataJSON),
-		requestBody, responseBody, rawResponseBody,
+		request.blob, responseBody, rawResponseBody,
 		boolInt(rec.Streamed), boolInt(rec.Incomplete), boolInt(rec.HasToolCalls), rec.Parser, nullString(rec.ParseError), nullString(rec.UsageJSON),
 		nullString(rec.Pricing),
 		rec.InputTokens, rec.OutputTokens, rec.CachedInputTokens, rec.CacheReadTokens,
 		rec.CacheWriteTokens, rec.ReasoningTokens, rec.TotalTokens,
-		rec.ProviderCost,
+		rec.ProviderCost, request.base, request.depth,
 	)
 	if err != nil {
 		return 0, err
@@ -325,54 +371,32 @@ func (s *Store) SaveRequest(ctx context.Context, rec *RequestRecord) (int64, err
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	// Only a committed row may become a base.
+	if sessionID != nil {
+		s.deltas.put(*sessionID, deltaBase{
+			id:    id,
+			depth: request.depth,
+			dict:  makeDictionary(requestText, normalizedBody(rec.ResponseBody)),
+		})
+	}
 	return id, nil
 }
 
 // DeleteRequest removes one captured request. If it was the last request in
 // its session, the now-empty session row is removed as well.
 func (s *Store) DeleteRequest(ctx context.Context, id int64) (bool, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback()
-
-	var sessionID sql.NullInt64
-	if err := tx.QueryRowContext(ctx, `SELECT session_id FROM requests WHERE id = ?`, id).Scan(&sessionID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
-		return false, err
-	}
-
-	res, err := tx.ExecContext(ctx, `DELETE FROM requests WHERE id = ?`, id)
-	if err != nil {
-		return false, err
-	}
-	deleted, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	if deleted == 0 {
-		return false, nil
-	}
-	if sessionID.Valid {
-		if _, err := tx.ExecContext(ctx, `
-			DELETE FROM sessions
-			WHERE id = ? AND NOT EXISTS (SELECT 1 FROM requests WHERE session_id = ?)`,
-			sessionID.Int64, sessionID.Int64); err != nil {
-			return false, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return false, err
-	}
-	return true, nil
+	n, err := s.DeleteRequests(ctx, []int64{id})
+	return n > 0, err
 }
 
 // DeleteRequests removes a batch of captured requests in one transaction and
 // drops session rows that no longer have any requests. Missing or duplicate
 // IDs are ignored.
+//
+// Surviving requests that were delta-encoded against a deleted one are first
+// rewritten as full copies, while the chain they depend on still exists. Rows
+// further down such a chain keep their stale, too high depth; that only makes
+// the next full copy come a little earlier.
 func (s *Store) DeleteRequests(ctx context.Context, ids []int64) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
@@ -384,8 +408,8 @@ func (s *Store) DeleteRequests(ctx context.Context, ids []int64) (int64, error) 
 	defer tx.Rollback()
 
 	seen := make(map[int64]struct{}, len(ids))
+	doomed := make([]int64, 0, len(ids))
 	affectedSessions := make(map[int64]struct{})
-	var deleted int64
 	for _, id := range ids {
 		if _, ok := seen[id]; ok {
 			continue
@@ -399,7 +423,30 @@ func (s *Store) DeleteRequests(ctx context.Context, ids []int64) (int64, error) 
 			}
 			return 0, err
 		}
-		res, err := tx.ExecContext(ctx, `DELETE FROM requests WHERE id = ?`, id)
+		doomed = append(doomed, id)
+		if sessionID.Valid {
+			affectedSessions[sessionID.Int64] = struct{}{}
+		}
+	}
+	if len(doomed) == 0 {
+		return 0, nil
+	}
+
+	if err := detachDependents(ctx, tx, doomed, seen, affectedSessions); err != nil {
+		return 0, err
+	}
+
+	// The base reference is checked at the end of each statement, so rows that
+	// reference each other must not be split across statements. Dropping the
+	// reference of every doomed row first makes the order irrelevant.
+	var deleted int64
+	for _, chunk := range idChunks(doomed) {
+		in, args := inList(chunk)
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE requests SET request_body_base = NULL WHERE id IN (`+in+`)`, args...); err != nil {
+			return 0, err
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM requests WHERE id IN (`+in+`)`, args...)
 		if err != nil {
 			return 0, err
 		}
@@ -407,13 +454,7 @@ func (s *Store) DeleteRequests(ctx context.Context, ids []int64) (int64, error) 
 		if err != nil {
 			return 0, err
 		}
-		if n == 0 {
-			continue
-		}
 		deleted += n
-		if sessionID.Valid {
-			affectedSessions[sessionID.Int64] = struct{}{}
-		}
 	}
 	for sessionID := range affectedSessions {
 		if _, err := tx.ExecContext(ctx, `
@@ -426,7 +467,91 @@ func (s *Store) DeleteRequests(ctx context.Context, ids []int64) (int64, error) 
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	s.invalidateSessions(affectedSessions)
 	return deleted, nil
+}
+
+func (s *Store) invalidateSessions(sessions map[int64]struct{}) {
+	for id := range sessions {
+		s.deltas.invalidate(id)
+	}
+}
+
+// detachDependents rewrites every surviving row whose request body is a delta
+// against a row in doomed as a full copy. It must run before the delete, since
+// decoding needs the base chain. Sessions of rewritten rows are added to
+// affected so their cache entries are dropped.
+func detachDependents(ctx context.Context, tx *sql.Tx, doomed []int64, doomedSet map[int64]struct{}, affected map[int64]struct{}) error {
+	type dependent struct {
+		id, base  int64
+		session   sql.NullInt64
+		requestBl []byte
+	}
+	var deps []dependent
+	for _, chunk := range idChunks(doomed) {
+		in, args := inList(chunk)
+		rows, err := tx.QueryContext(ctx,
+			`SELECT id, request_body_base, session_id, request_body FROM requests
+			 WHERE request_body_base IN (`+in+`)`, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var d dependent
+			if err := rows.Scan(&d.id, &d.base, &d.session, &d.requestBl); err != nil {
+				rows.Close()
+				return err
+			}
+			if _, gone := doomedSet[d.id]; gone {
+				continue
+			}
+			deps = append(deps, d)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+	}
+	for _, d := range deps {
+		dict, err := loadDictionary(ctx, tx, d.base)
+		if err != nil {
+			return fmt.Errorf("detach request %d: %w", d.id, err)
+		}
+		body, err := decodeRequestBody(d.requestBl, dict)
+		if err != nil {
+			return fmt.Errorf("detach request %d: %w", d.id, err)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE requests SET request_body = ?, request_body_base = NULL, request_body_depth = 0 WHERE id = ?`,
+			encodeBody(body), d.id); err != nil {
+			return err
+		}
+		if d.session.Valid {
+			affected[d.session.Int64] = struct{}{}
+		}
+	}
+	return nil
+}
+
+// sqliteMaxVars keeps IN lists well below SQLite's variable limit.
+const sqliteMaxVars = 500
+
+func idChunks(ids []int64) [][]int64 {
+	var out [][]int64
+	for len(ids) > sqliteMaxVars {
+		out = append(out, ids[:sqliteMaxVars])
+		ids = ids[sqliteMaxVars:]
+	}
+	return append(out, ids)
+}
+
+func inList(ids []int64) (string, []any) {
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	return strings.TrimSuffix(strings.Repeat("?,", len(ids)), ","), args
 }
 
 // Facets returns the distinct provider, model and harness values present in
@@ -986,25 +1111,59 @@ func (s *Store) queryRequestSummaries(ctx context.Context, query string, args ..
 }
 
 func (s *Store) ListRequestsForTree(ctx context.Context, sessionID int64) ([]RequestForTree, error) {
-	query := `SELECT id, started_at, status_code, parser, request_body, response_body FROM requests
-		WHERE session_id = ? ORDER BY started_at ASC, id ASC`
+	query := `SELECT id, started_at, status_code, parser, request_body, response_body, request_body_base
+		FROM requests WHERE session_id = ? ORDER BY started_at ASC, id ASC`
 	rows, err := s.db.QueryContext(ctx, query, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	type stored struct {
+		req, resp []byte
+		base      sql.NullInt64
+	}
 	var out []RequestForTree
+	var blobs []stored
 	for rows.Next() {
 		var r RequestForTree
-		var reqBody, respBody []byte
-		if err := rows.Scan(&r.ID, &r.StartedAt, &r.StatusCode, &r.Parser, &reqBody, &respBody); err != nil {
+		var b stored
+		if err := rows.Scan(&r.ID, &r.StartedAt, &r.StatusCode, &r.Parser, &b.req, &b.resp, &b.base); err != nil {
 			return nil, err
 		}
-		r.RequestBody = decodeBody(reqBody)
-		r.ResponseBody = decodeBody(respBody)
 		out = append(out, r)
+		blobs = append(blobs, b)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+
+	// Bases have lower ids than their dependents, so decoding in id order lets
+	// every row reuse its base's decoded bodies instead of walking the chain.
+	order := make([]int, len(out))
+	for i := range order {
+		order[i] = i
+	}
+	sort.Slice(order, func(a, b int) bool { return out[order[a]].ID < out[order[b]].ID })
+	byID := make(map[int64]int, len(out))
+	for _, i := range order {
+		var dict []byte
+		if base := blobs[i].base; base.Valid {
+			if j, ok := byID[base.Int64]; ok {
+				dict = makeDictionary(out[j].RequestBody, out[j].ResponseBody)
+			} else if dict, err = loadDictionary(ctx, s.db, base.Int64); err != nil {
+				return nil, fmt.Errorf("request %d: %w", out[i].ID, err)
+			}
+		}
+		if out[i].RequestBody, err = decodeRequestBody(blobs[i].req, dict); err != nil {
+			return nil, fmt.Errorf("request %d: %w", out[i].ID, err)
+		}
+		if out[i].ResponseBody, err = decodeBody(blobs[i].resp); err != nil {
+			return nil, fmt.Errorf("request %d response: %w", out[i].ID, err)
+		}
+		byID[out[i].ID] = i
+	}
+	return out, nil
 }
 
 func (s *Store) GetRequest(ctx context.Context, id int64) (*RequestDetail, error) {
@@ -1018,7 +1177,7 @@ func (s *Store) GetRequest(ctx context.Context, id int64) (*RequestDetail, error
 		       COALESCE(request_content_type, ''), COALESCE(response_content_type, ''),
 		       COALESCE(metadata_json, ''), request_body, response_body,
 		       COALESCE(raw_response_body, ''), COALESCE(usage_json, ''),
-		       cache_read_tokens, cache_write_tokens
+		       cache_read_tokens, cache_write_tokens, request_body_base
 		FROM requests WHERE id = ?`, id)
 
 	var (
@@ -1034,6 +1193,7 @@ func (s *Store) GetRequest(ctx context.Context, id int64) (*RequestDetail, error
 		cacheWrite        sql.NullInt64
 		reasoning         sql.NullInt64
 		providerCost      sql.NullFloat64
+		bodyBase          sql.NullInt64
 	)
 	err := row.Scan(
 		&d.ID, &sessionID, &d.SessionKey, &d.Harness,
@@ -1045,10 +1205,28 @@ func (s *Store) GetRequest(ctx context.Context, id int64) (*RequestDetail, error
 		&d.RequestContentType, &d.ResponseContentType,
 		&d.MetadataJSON, &reqBody, &respBody,
 		&rawRespBody, &d.UsageJSON,
-		&cacheRead, &cacheWrite,
+		&cacheRead, &cacheWrite, &bodyBase,
 	)
 	if err != nil {
 		return nil, err
+	}
+	var dict []byte
+	if bodyBase.Valid {
+		if dict, err = loadDictionary(ctx, s.db, bodyBase.Int64); err != nil {
+			return nil, fmt.Errorf("request %d: %w", id, err)
+		}
+	}
+	requestText, err := decodeRequestBody(reqBody, dict)
+	if err != nil {
+		return nil, fmt.Errorf("request %d: %w", id, err)
+	}
+	responseText, err := decodeBody(respBody)
+	if err != nil {
+		return nil, fmt.Errorf("request %d response: %w", id, err)
+	}
+	rawResponseText, err := decodeBody(rawRespBody)
+	if err != nil {
+		return nil, fmt.Errorf("request %d raw response: %w", id, err)
 	}
 	if sessionID.Valid {
 		v := sessionID.Int64
@@ -1062,9 +1240,9 @@ func (s *Store) GetRequest(ctx context.Context, id int64) (*RequestDetail, error
 	d.CacheWriteTokens = intPtr(cacheWrite)
 	d.ReasoningTokens = intPtr(reasoning)
 	d.ProviderCost = floatPtr(providerCost)
-	d.RequestBody = string(decodeBody(reqBody))
-	d.ResponseBody = string(decodeBody(respBody))
-	d.RawResponseBody = string(decodeBody(rawRespBody))
+	d.RequestBody = string(requestText)
+	d.ResponseBody = string(responseText)
+	d.RawResponseBody = string(rawResponseText)
 
 	cost := s.resolveCost(CostFacts{
 		Pricing:      d.Pricing,

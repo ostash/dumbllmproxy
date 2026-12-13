@@ -1,13 +1,5 @@
 # TODO
 
-## Storage
-
-The database still grows roughly quadratically because every request stores the full message history:
-
-- Store only the messages a request adds, plus a reference to the request it extends, and reconstruct the full body on
-  read. This turns quadratic history storage into linear unique-message storage. Bigger change, and it conflicts with
-  storing the raw body verbatim, so decide whether a raw copy is still needed.
-
 ## SQL offload
 
 Prefer SQL for filtering, sorting, pagination, aggregation, counting and distinct values across the store. Keep Go for
@@ -25,8 +17,8 @@ beyond list views; the items below are instances of the same direction.
 
 ## Performance
 
-- Re-parsing every request body in `openai.ExtractMessages` is the other half of the tree build. It is inherent to
-  storing the full history per request; the storage deduplication item is the fix, not the tree builder.
+- Re-parsing every request body in `openai.ExtractMessages` is the other half of the tree build. Each request body
+  still carries the full history, so the parsing cost remains even though delta encoding shrinks what is stored.
 - Replace the linear child scan in `conversation.findOrCreate` (`internal/conversation/tree.go`) with a hash-keyed map.
   Secondary: it only matters when a node has many children.
 - Conversation detail rendering is now the main client bottleneck. Closed reasoning/tool-result details are lazily
@@ -40,7 +32,9 @@ beyond list views; the items below are instances of the same direction.
 - Serve request and response bodies from a dedicated endpoint and load them lazily in the inspector instead of embedding
   them in the detail response.
 - When the browser advertises `zstd` in `Accept-Encoding`, pass the stored compressed blob through with
-  `Content-Encoding: zstd` instead of decompressing and re-encoding it. Fall back to server-side decompression.
+  `Content-Encoding: zstd` instead of decompressing and re-encoding it. Fall back to server-side decompression. This
+  applies only to full-copy request blobs and to responses: a delta request blob needs its dictionary and cannot be
+  passed through.
 
 ## Conversation and session UI
 

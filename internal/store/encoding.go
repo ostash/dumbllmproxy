@@ -6,6 +6,8 @@ package store
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/klauspost/compress/zstd"
@@ -79,23 +81,38 @@ func compressBody(body []byte) []byte {
 }
 
 // decodeBody reverses encodeBody. Escaped bodies are unescaped, compressed
-// bodies are decompressed, and everything else (including rows written before
-// compression existed) is returned unchanged.
-func decodeBody(body []byte) []byte {
-	if bytes.HasPrefix(body, escapeMagic) {
-		return body[len(escapeMagic):]
+// bodies are decompressed, and a body without the storage prefix (including
+// rows written before compression existed) is returned unchanged.
+//
+// encodeBody escapes every verbatim body that starts with the storage prefix,
+// so a stored body with the prefix always carries a codec byte. An unknown
+// codec is an error rather than a verbatim body: it was written by a newer
+// build, and handing its bytes back as the body would show garbage. Delta
+// blobs need their base's dictionary and are decoded by decodeRequestBody.
+func decodeBody(body []byte) ([]byte, error) {
+	if !bytes.HasPrefix(body, storagePrefix) {
+		return body, nil
 	}
-	if !bytes.HasPrefix(body, storageMagic) {
-		return body
+	if len(body) == len(storagePrefix) {
+		return nil, errors.New("stored body has a storage prefix but no codec")
 	}
-	dec := decoderPool.Get().(*zstd.Decoder)
-	defer decoderPool.Put(dec)
-	out, err := dec.DecodeAll(body[len(storageMagic):], nil)
-	if err != nil {
-		// A body that merely starts with the magic bytes is not compressed.
-		return body
+	switch codec := body[len(storagePrefix)]; codec {
+	case escapeMagic[len(storagePrefix)]:
+		return body[len(escapeMagic):], nil
+	case storageCodecZstd:
+		dec := decoderPool.Get().(*zstd.Decoder)
+		defer decoderPool.Put(dec)
+		out, err := dec.DecodeAll(body[len(storageMagic):], nil)
+		if err != nil {
+			// A body that merely starts with the magic bytes is not compressed.
+			return body, nil
+		}
+		return out, nil
+	case storageCodecDelta:
+		return nil, errors.New("delta-encoded body decoded without its base")
+	default:
+		return nil, fmt.Errorf("unsupported storage codec 0x%02x; it was written by a newer build", codec)
 	}
-	return out
 }
 
 // compactJSON removes insignificant whitespace without changing key order,

@@ -11,7 +11,10 @@ import (
 // CompactBodies rewrites every stored body using the current storage encoding
 // and returns the number of rows changed. It is a one-off upgrade helper for
 // databases written before compression existed. Bodies that already carry a
-// storage marker are left alone, so running it twice is safe.
+// storage marker, of any codec (known or not), are left alone, so running it twice is safe.
+// Rows that other rows are delta-encoded against are skipped entirely: their
+// decoded bodies are the dictionary of those rows, and minifying them would
+// make the dependents undecodable.
 func (s *Store) CompactBodies(ctx context.Context) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -20,7 +23,9 @@ func (s *Store) CompactBodies(ctx context.Context) (int, error) {
 	defer tx.Rollback()
 
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id, request_body, response_body, raw_response_body FROM requests ORDER BY id`)
+		`SELECT id, request_body, response_body, raw_response_body FROM requests
+		 WHERE NOT EXISTS (SELECT 1 FROM requests d WHERE d.request_body_base = requests.id)
+		 ORDER BY id`)
 	if err != nil {
 		return 0, err
 	}
@@ -64,10 +69,17 @@ func (s *Store) CompactBodies(ctx context.Context) (int, error) {
 }
 
 func compactStoredBody(body []byte) []byte {
-	if bytes.HasPrefix(body, storageMagic) || bytes.HasPrefix(body, escapeMagic) {
+	if hasStorageMarker(body) {
 		return body
 	}
 	return encodeBody(body)
+}
+
+// hasStorageMarker reports whether body already starts with a storage marker.
+// Every marker, including the escape and codecs this build does not know,
+// shares the storage prefix, so such a body is never re-encoded.
+func hasStorageMarker(body []byte) bool {
+	return bytes.HasPrefix(body, storagePrefix)
 }
 
 // Vacuum rebuilds the database file to reclaim space freed by CompactBodies.

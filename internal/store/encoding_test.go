@@ -40,7 +40,7 @@ func TestEncodeBodyRoundTrip(t *testing.T) {
 	if len(encoded) >= len(body) {
 		t.Fatalf("expected compression, got %d >= %d", len(encoded), len(body))
 	}
-	if got := decodeBody(encoded); !bytes.Equal(got, body) {
+	if got := mustDecodeBody(t, encoded); !bytes.Equal(got, body) {
 		t.Fatalf("round trip mismatch: %q", got)
 	}
 }
@@ -48,7 +48,7 @@ func TestEncodeBodyRoundTrip(t *testing.T) {
 func TestEncodeBodyMinifiesJSON(t *testing.T) {
 	pretty := []byte("{\n  \"a\": 1,\n  \"b\": [1, 2]\n}")
 	encoded := encodeBody(pretty)
-	if got := decodeBody(encoded); string(got) != `{"a":1,"b":[1,2]}` {
+	if got := mustDecodeBody(t, encoded); string(got) != `{"a":1,"b":[1,2]}` {
 		t.Fatalf("unexpected minified body: %q", got)
 	}
 }
@@ -59,14 +59,14 @@ func TestEncodeBodyLeavesSmallAndNonJSONAlone(t *testing.T) {
 		t.Fatalf("small body should be stored verbatim: %q", got)
 	}
 	text := []byte(strings.Repeat("not json ", 100))
-	if got := decodeBody(encodeBody(text)); !bytes.Equal(got, text) {
+	if got := mustDecodeBody(t, encodeBody(text)); !bytes.Equal(got, text) {
 		t.Fatalf("non-JSON body round trip changed: %q", got)
 	}
 }
 
 func TestDecodeBodyLeavesUncompressedAlone(t *testing.T) {
 	raw := []byte(`{"old":true}`)
-	if got := decodeBody(raw); !bytes.Equal(got, raw) {
+	if got := mustDecodeBody(t, raw); !bytes.Equal(got, raw) {
 		t.Fatalf("uncompressed body changed: %q", got)
 	}
 }
@@ -83,7 +83,7 @@ func TestEncodeBodyEscapesStoragePrefix(t *testing.T) {
 		if !bytes.HasPrefix(encoded, escapeMagic) {
 			t.Fatalf("body starting with %x was not escaped: %x", prefix, encoded)
 		}
-		if got := decodeBody(encoded); !bytes.Equal(got, body) {
+		if got := mustDecodeBody(t, encoded); !bytes.Equal(got, body) {
 			t.Fatalf("escaped round trip mismatch: %q", got)
 		}
 	}
@@ -95,7 +95,7 @@ func TestEncodeBodyCompressesPrefixedLargeBody(t *testing.T) {
 	if !bytes.HasPrefix(encoded, storageMagic) {
 		t.Fatalf("expected compression, got %x", encoded[:len(storageMagic)])
 	}
-	if got := decodeBody(encoded); !bytes.Equal(got, body) {
+	if got := mustDecodeBody(t, encoded); !bytes.Equal(got, body) {
 		t.Fatalf("round trip mismatch")
 	}
 }
@@ -103,21 +103,21 @@ func TestEncodeBodyCompressesPrefixedLargeBody(t *testing.T) {
 func TestEncodeBodyEscapedSuffixStillDecodes(t *testing.T) {
 	// The payload after the escape marker must not itself be decoded.
 	body := append(append([]byte{}, escapeMagic...), escapeMagic...)
-	if got := decodeBody(encodeBody(body)); !bytes.Equal(got, body) {
+	if got := mustDecodeBody(t, encodeBody(body)); !bytes.Equal(got, body) {
 		t.Fatalf("nested escape mismatch: %q", got)
 	}
 }
 
 func TestDecodeBodyFallsBackOnBadMagic(t *testing.T) {
 	raw := append(append([]byte{}, storageMagic...), []byte("not a frame")...)
-	if got := decodeBody(raw); !bytes.Equal(got, raw) {
+	if got := mustDecodeBody(t, raw); !bytes.Equal(got, raw) {
 		t.Fatalf("bad frame should fall back to raw: %q", got)
 	}
 
 	// A payload that is already zstd-compressed on the wire must not be
 	// mistaken for a storage-compressed blob.
 	wire := zstdCompressed(t, []byte(`{"a":1}`))
-	if got := decodeBody(wire); !bytes.Equal(got, wire) {
+	if got := mustDecodeBody(t, wire); !bytes.Equal(got, wire) {
 		t.Fatalf("wire-compressed body was decoded as storage: %q", got)
 	}
 }
@@ -189,7 +189,7 @@ func TestStoreCompressesBodiesAndReadsOldRows(t *testing.T) {
 func TestEncodeBodyKeepsJSONSemantics(t *testing.T) {
 	body := []byte(`{"n":1.50,"s":"a\"b","arr":[true,null]}`)
 	encoded := encodeBody(body)
-	decoded := decodeBody(encoded)
+	decoded := mustDecodeBody(t, encoded)
 	var want, got any
 	if err := json.Unmarshal(body, &want); err != nil {
 		t.Fatal(err)
@@ -206,4 +206,37 @@ func jsonEqual(a, b any) bool {
 	ab, _ := json.Marshal(a)
 	bb, _ := json.Marshal(b)
 	return bytes.Equal(ab, bb)
+}
+
+func mustDecodeBody(t *testing.T, body []byte) []byte {
+	t.Helper()
+	out, err := decodeBody(body)
+	if err != nil {
+		t.Fatalf("decodeBody: %v", err)
+	}
+	return out
+}
+
+func TestDecodeBodyRejectsUnknownCodec(t *testing.T) {
+	// A codec from a newer build must fail loudly instead of being returned
+	// as if it were a verbatim body.
+	future := append(append([]byte{}, storagePrefix...), 0x7f, 'x', 'y')
+	if _, err := decodeBody(future); err == nil || !strings.Contains(err.Error(), "0x7f") {
+		t.Fatalf("unknown codec: got err %v", err)
+	}
+	if _, err := decodeBody(storagePrefix); err == nil {
+		t.Fatal("bare storage prefix should be an error")
+	}
+	delta := append(append([]byte{}, deltaMagic...), 'x')
+	if _, err := decodeBody(delta); err == nil {
+		t.Fatal("delta blob without its base should be an error")
+	}
+}
+
+func TestCompactBodiesLeavesUnknownCodecAlone(t *testing.T) {
+	future := append(append([]byte{}, storagePrefix...), 0x7f)
+	future = append(future, bytes.Repeat([]byte("x"), 1000)...)
+	if got := compactStoredBody(future); !bytes.Equal(got, future) {
+		t.Fatalf("unknown codec blob was re-encoded: %x", got[:8])
+	}
 }
