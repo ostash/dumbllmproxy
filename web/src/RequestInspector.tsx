@@ -24,6 +24,37 @@ type Props = {
 
 type PaneMode = "conversation" | "payload";
 
+// The details strip remembers whether it was left open, so stepping through
+// requests keeps the layout the user chose.
+const DETAILS_OPEN_KEY = "dumbllmproxy.requestDetailsOpen";
+
+function readDetailsOpen(): boolean {
+  try {
+    return window.localStorage.getItem(DETAILS_OPEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeDetailsOpen(open: boolean) {
+  try {
+    window.localStorage.setItem(DETAILS_OPEN_KEY, open ? "1" : "0");
+  } catch {
+    // Storage may be unavailable; the strip still works for this page.
+  }
+}
+
+function extractedHeaderCount(value?: string): number {
+  if (!value) return 0;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return Object.keys(parsed).length;
+  } catch {
+    // Shown raw by ExtractedHeaders.
+  }
+  return 0;
+}
+
 export function RequestInspector({
   requestId,
   refreshKey,
@@ -42,6 +73,7 @@ export function RequestInspector({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
+  const [detailsOpen, setDetailsOpen] = useState(readDetailsOpen);
 
   const lastRequestId = useRef(requestId);
 
@@ -112,6 +144,13 @@ export function RequestInspector({
     Boolean(detail.cost_details_json) ||
     Boolean(detail.pricing_snapshot_json);
   const note = inspectorNote(paneMode, detail);
+  const headerCount = extractedHeaderCount(detail.metadata_json);
+  const detailsHint = [
+    detail.parser || "no parser",
+    [detail.request_content_type, detail.response_content_type].filter(Boolean).join(" → "),
+    formatDuration(detail.started_at, detail.completed_at),
+    `${headerCount} extracted header${headerCount === 1 ? "" : "s"}`
+  ].filter(Boolean).join(" · ");
 
   return (
     <main className="page inspector-page">
@@ -165,7 +204,24 @@ export function RequestInspector({
             )}
           </div>
           <Stat label="Cost" value={formatCost(detail.cost_amount)} />
-          <Stat label="Session" value={detail.session_key || "unassigned"} />
+          <div className="stat">
+            <div className="stat-label">Session</div>
+            <div className="stat-value">
+              {detail.session_key || "unassigned"}
+              {detail.session_id !== undefined && (
+                <>
+                  {" "}
+                  <button
+                    className="link-button"
+                    title="Open session"
+                    onClick={() => onOpenSession(detail.session_id!)}
+                  >
+                    open
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
         </div>
         <button
           className="danger"
@@ -199,148 +255,145 @@ export function RequestInspector({
 
       {note && <div className="inspector-note">{note}</div>}
 
-      <div className="inspector-grid">
-        <section className="pane">
-          <div className="pane-head">
-            <h2>{paneMode === "conversation" ? "Conversation" : "Payload"}</h2>
-            <div className="segmented">
-              <button
-                className={paneMode === "conversation" ? "active" : ""}
-                onClick={() => setPaneMode("conversation")}
-                disabled={!hasConversation}
-                title={hasConversation ? "Show conversation" : "No parsed conversation for this request"}
-              >
-                Conversation
-              </button>
-              <button
-                className={paneMode === "payload" ? "active" : ""}
-                onClick={() => setPaneMode("payload")}
-              >
-                Payload
-              </button>
-            </div>
-          </div>
-          {paneMode === "conversation" ? (
-            <ConversationTree
-              roots={roots}
-              selectedNodeId={selectedNodeId}
-              selectedRequestIds={[]}
-              onSelect={(node) => setSelectedNodeId(node.id)}
-            />
-          ) : (
-            <div className="drawer-body">
-              <PayloadView
-                requestBody={detail.request_body}
-                responseBody={detail.response_body}
-                streamed={detail.streamed}
-                parser={detail.parser}
-                rawResponseBody={detail.raw_response_body}
-              />
-            </div>
-          )}
-        </section>
+      <details
+        className="details-strip"
+        open={detailsOpen}
+        onToggle={(e) => {
+          const open = e.currentTarget.open;
+          setDetailsOpen(open);
+          writeDetailsOpen(open);
+        }}
+      >
+        <summary>
+          <span className="details-strip-title">Request details</span>
+          <span className="muted small">{detailsHint}</span>
+        </summary>
+        <div className="details-strip-body">
+          <section>
+            <h3>Request</h3>
+            <dl className="kv">
+              <dt>Request ID</dt><dd>#{detail.id}</dd>
+              <dt>Method</dt><dd>{detail.method}</dd>
+              <dt>Endpoint</dt><dd><code>{detail.endpoint}</code></dd>
+              <dt>Status</dt><dd><span className={statusClass(detail.status_code)}>{detail.status_code || "ERR"}</span></dd>
+              <dt>Provider</dt><dd>{detail.provider || "—"}</dd>
+              <dt>Model</dt><dd>{detail.model || "—"}</dd>
+              <dt>Harness</dt><dd>{detail.harness || "—"}</dd>
+              <dt>Session</dt><dd>{detail.session_key || "unassigned"}</dd>
+              <dt>Started</dt><dd>{formatTimestamp(detail.started_at)}</dd>
+              <dt>Completed</dt><dd>{formatTimestamp(detail.completed_at)}</dd>
+              <dt>Duration</dt><dd>{formatDuration(detail.started_at, detail.completed_at)}</dd>
+              <dt>Parser</dt><dd>{detail.parser || "—"}</dd>
+              <dt>Request content type</dt><dd>{detail.request_content_type || "—"}</dd>
+              <dt>Response content type</dt><dd>{detail.response_content_type || "—"}</dd>
+              <dt>Streamed</dt><dd>{detail.streamed ? "yes" : "no"}</dd>
+              <dt>Incomplete</dt><dd>{detail.incomplete ? "yes" : "no"}</dd>
+            </dl>
+          </section>
 
-        <section className="pane">
-          <div className="pane-head">
-            <h2>Request details</h2>
-            <span className="muted small">metadata</span>
-          </div>
-          <div className="drawer-body">
-            <section>
-              <h3>Request</h3>
-              <dl className="kv">
-                <dt>Request ID</dt><dd>#{detail.id}</dd>
-                <dt>Method</dt><dd>{detail.method}</dd>
-                <dt>Endpoint</dt><dd><code>{detail.endpoint}</code></dd>
-                <dt>Status</dt><dd><span className={statusClass(detail.status_code)}>{detail.status_code || "ERR"}</span></dd>
-                <dt>Provider</dt><dd>{detail.provider || "—"}</dd>
-                <dt>Model</dt><dd>{detail.model || "—"}</dd>
-                <dt>Harness</dt><dd>{detail.harness || "—"}</dd>
-                <dt>Session</dt><dd>{detail.session_key || "unassigned"}</dd>
-                <dt>Started</dt><dd>{formatTimestamp(detail.started_at)}</dd>
-                <dt>Completed</dt><dd>{formatTimestamp(detail.completed_at)}</dd>
-                <dt>Duration</dt><dd>{formatDuration(detail.started_at, detail.completed_at)}</dd>
-                <dt>Parser</dt><dd>{detail.parser || "—"}</dd>
-                <dt>Request content type</dt><dd>{detail.request_content_type || "—"}</dd>
-                <dt>Response content type</dt><dd>{detail.response_content_type || "—"}</dd>
-                <dt>Streamed</dt><dd>{detail.streamed ? "yes" : "no"}</dd>
-                <dt>Incomplete</dt><dd>{detail.incomplete ? "yes" : "no"}</dd>
-              </dl>
-            </section>
-
-            <section>
-              <h3>Extracted headers</h3>
-              <ExtractedHeaders value={detail.metadata_json} />
-            </section>
-
-            <section>
-              <h3>Tokens & cost</h3>
-              <dl className="kv">
-                <dt>Input</dt>
-                <dd>
-                  {formatTokens(detail.input_tokens)}
-                  {detail.input_tokens !== undefined && detail.cached_input_tokens !== undefined && (
-                    <> (cached {formatTokens(detail.cached_input_tokens)} + non-cached {formatTokens(Math.max(0, detail.input_tokens - detail.cached_input_tokens))})</>
-                  )}
-                </dd>
-                <dt>Output</dt>
-                <dd>
-                  {formatTokens(detail.output_tokens)}
-                  {detail.output_tokens !== undefined && detail.reasoning_tokens !== undefined && (
-                    <> (completion {formatTokens(Math.max(0, detail.output_tokens - detail.reasoning_tokens))} + reasoning {formatTokens(detail.reasoning_tokens)})</>
-                  )}
-                </dd>
-                <dt>Total</dt><dd>{formatTokens(detail.total_tokens)}</dd>
-                {detail.cache_read_tokens !== undefined &&
-                  detail.cache_read_tokens !== detail.cached_input_tokens && (
-                    <>
-                      <dt>Cache read</dt><dd>{formatTokens(detail.cache_read_tokens)}</dd>
-                    </>
-                  )}
-                {detail.cache_write_tokens !== undefined && detail.cache_write_tokens > 0 && (
+          <section>
+            <h3>Tokens & cost</h3>
+            <dl className="kv">
+              <dt>Input</dt>
+              <dd>
+                {formatTokens(detail.input_tokens)}
+                {detail.input_tokens !== undefined && detail.cached_input_tokens !== undefined && (
+                  <> (cached {formatTokens(detail.cached_input_tokens)} + non-cached {formatTokens(Math.max(0, detail.input_tokens - detail.cached_input_tokens))})</>
+                )}
+              </dd>
+              <dt>Output</dt>
+              <dd>
+                {formatTokens(detail.output_tokens)}
+                {detail.output_tokens !== undefined && detail.reasoning_tokens !== undefined && (
+                  <> (completion {formatTokens(Math.max(0, detail.output_tokens - detail.reasoning_tokens))} + reasoning {formatTokens(detail.reasoning_tokens)})</>
+                )}
+              </dd>
+              <dt>Total</dt><dd>{formatTokens(detail.total_tokens)}</dd>
+              {detail.cache_read_tokens !== undefined &&
+                detail.cache_read_tokens !== detail.cached_input_tokens && (
                   <>
-                    <dt>Cache write</dt><dd>{formatTokens(detail.cache_write_tokens)}</dd>
+                    <dt>Cache read</dt><dd>{formatTokens(detail.cache_read_tokens)}</dd>
                   </>
                 )}
-                <dt>Cost</dt><dd>{formatCost(detail.cost_amount)}</dd>
-                <dt>Cost source</dt><dd>{detail.cost_source || "unavailable"}</dd>
-              </dl>
-            </section>
-
+              {detail.cache_write_tokens !== undefined && detail.cache_write_tokens > 0 && (
+                <>
+                  <dt>Cache write</dt><dd>{formatTokens(detail.cache_write_tokens)}</dd>
+                </>
+              )}
+              <dt>Cost</dt><dd>{formatCost(detail.cost_amount)}</dd>
+              <dt>Cost source</dt><dd>{detail.cost_source || "unavailable"}</dd>
+            </dl>
             {hasUsageDetails && (
-              <section>
-                <details className="detail-disclosure">
-                  <summary>Usage & cost details</summary>
-                  {detail.usage_json && (
-                    <div className="detail-section">
-                      <h3>Usage data</h3>
-                      <JSONView value={detail.usage_json} />
-                    </div>
-                  )}
-                  {detail.cost_details_json && (
-                    <div className="detail-section">
-                      <h3>Cost explanation</h3>
-                      <JSONView value={detail.cost_details_json} />
-                    </div>
-                  )}
-                  {detail.pricing_snapshot_json && (
-                    <div className="detail-section">
-                      <h3>Pricing snapshot</h3>
-                      <JSONView value={detail.pricing_snapshot_json} />
-                    </div>
-                  )}
-                </details>
-              </section>
+              <details className="detail-disclosure">
+                <summary>Usage & cost details</summary>
+                {detail.usage_json && (
+                  <div className="detail-section">
+                    <h3>Usage data</h3>
+                    <JSONView value={detail.usage_json} />
+                  </div>
+                )}
+                {detail.cost_details_json && (
+                  <div className="detail-section">
+                    <h3>Cost explanation</h3>
+                    <JSONView value={detail.cost_details_json} />
+                  </div>
+                )}
+                {detail.pricing_snapshot_json && (
+                  <div className="detail-section">
+                    <h3>Pricing snapshot</h3>
+                    <JSONView value={detail.pricing_snapshot_json} />
+                  </div>
+                )}
+              </details>
             )}
+          </section>
 
-            {detail.session_id !== undefined && (
-              <div className="button-row">
-                <button className="secondary" onClick={() => onOpenSession(detail.session_id!)}>Open session</button>
-              </div>
-            )}
+          <section className="details-headers">
+            <h3>Extracted headers</h3>
+            <ExtractedHeaders value={detail.metadata_json} />
+          </section>
+        </div>
+      </details>
+
+      <section className="pane">
+        <div className="pane-head">
+          <h2>{paneMode === "conversation" ? "Conversation" : "Payload"}</h2>
+          <div className="segmented">
+            <button
+              className={paneMode === "conversation" ? "active" : ""}
+              onClick={() => setPaneMode("conversation")}
+              disabled={!hasConversation}
+              title={hasConversation ? "Show conversation" : "No parsed conversation for this request"}
+            >
+              Conversation
+            </button>
+            <button
+              className={paneMode === "payload" ? "active" : ""}
+              onClick={() => setPaneMode("payload")}
+            >
+              Payload
+            </button>
           </div>
-        </section>
-      </div>
+        </div>
+        {paneMode === "conversation" ? (
+          <ConversationTree
+            roots={roots}
+            selectedNodeId={selectedNodeId}
+            selectedRequestIds={[]}
+            onSelect={(node) => setSelectedNodeId(node.id)}
+          />
+        ) : (
+          <div className="drawer-body">
+            <PayloadView
+              requestBody={detail.request_body}
+              responseBody={detail.response_body}
+              streamed={detail.streamed}
+              parser={detail.parser}
+              rawResponseBody={detail.raw_response_body}
+            />
+          </div>
+        )}
+      </section>
     </main>
   );
 }

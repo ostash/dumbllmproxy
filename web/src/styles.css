@@ -1586,3 +1586,70 @@ th.clickable:hover {
     justify-content: flex-start;
   }
 }
+
+/* Request inspector: metadata lives in a collapsible strip so the
+   conversation or payload pane can use the full width. */
+.details-strip {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin-bottom: 14px;
+}
+
+.details-strip > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 10px 15px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.details-strip > summary::-webkit-details-marker {
+  display: none;
+}
+
+.details-strip > summary::before {
+  content: "▸";
+  color: var(--muted);
+}
+
+.details-strip[open] > summary::before {
+  content: "▾";
+}
+
+.details-strip-title {
+  font-weight: 600;
+}
+
+.details-strip[open] > summary {
+  border-bottom: 1px solid var(--border);
+}
+
+.details-strip-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 4px 28px;
+  padding: 14px 15px 4px;
+}
+
+.details-strip-body section {
+  margin-bottom: 16px;
+  min-width: 0;
+}
+
+/* Labels size to their text so values get the remaining width. */
+.details-strip-body .kv {
+  grid-template-columns: minmax(90px, max-content) minmax(0, 1fr);
+}
+
+.details-strip-body .detail-disclosure {
+  margin-top: 12px;
+}
+
+/* Header names are long; give them two columns when there is room. */
+@media (min-width: 1300px) {
+  .details-strip-body .details-headers {
+    grid-column: span 2;
+  }
+}
