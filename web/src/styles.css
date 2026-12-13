@@ -1251,7 +1251,7 @@ th.clickable:hover {
 }
 
 .tool-call-head {
-  display: flex;
+  display: inline-flex;
   align-items: baseline;
   gap: 6px;
 }
