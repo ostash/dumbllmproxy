@@ -135,3 +135,45 @@ export function applyDensity(nodes: DisplayNode[], density: Density): DisplayNod
     };
   });
 }
+
+export type OutlineEntry = {
+  id: string;
+  kind: "system" | "turn" | "latest";
+  label: string;
+  // 1-based position among the user turns.
+  turn?: number;
+};
+
+const OUTLINE_LABEL_CHARS = 80;
+
+function firstLine(text: string): string {
+  const line = text.split("\n").find((l) => l.trim()) ?? "";
+  const flat = line.replace(/\s+/g, " ").trim();
+  return flat.length > OUTLINE_LABEL_CHARS ? `${flat.slice(0, OUTLINE_LABEL_CHARS - 1)}…` : flat;
+}
+
+// buildOutline lists the places worth jumping to: the system prompt, every
+// user message with text, and the last assistant message with text.
+export function buildOutline(roots: ConversationNode[]): OutlineEntry[] {
+  const entries: OutlineEntry[] = [];
+  let latest: OutlineEntry | undefined;
+  let turn = 0;
+  let sawSystem = false;
+  const visit = (nodes: ConversationNode[]) => {
+    for (const node of nodes) {
+      if (node.role === "system" && !sawSystem) {
+        sawSystem = true;
+        entries.push({ id: node.id, kind: "system", label: "System" });
+      } else if (node.role === "user" && hasText(node.content)) {
+        turn += 1;
+        entries.push({ id: node.id, kind: "turn", turn, label: firstLine(node.content ?? "") });
+      } else if (node.role === "assistant" && hasText(node.content)) {
+        latest = { id: node.id, kind: "latest", label: "Latest reply" };
+      }
+      visit(node.children ?? []);
+    }
+  };
+  visit(roots);
+  if (latest) entries.push(latest);
+  return entries;
+}

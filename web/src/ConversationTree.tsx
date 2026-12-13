@@ -126,6 +126,7 @@ function MessageRow(rowProps: RowProps) {
   return (
     <div className={`tree-branch ${isBranch ? "has-branch" : ""}`.trim()}>
       <div
+        data-node-id={node.id}
         className={`tree-node ${node.role === "tool" ? "tool-result-node" : ""} ${highlighted ? "highlighted" : ""} ${selected ? "selected" : ""}`}
         style={{ marginLeft: depth * 18 }}
         tabIndex={0}

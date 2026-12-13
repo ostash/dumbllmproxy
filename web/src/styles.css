@@ -1674,3 +1674,110 @@ th.clickable:hover {
   opacity: 0.8;
   user-select: none;
 }
+
+.pane-tool-button {
+  padding: 4px 9px;
+  font-size: 12px;
+}
+
+.outline-select {
+  display: none;
+  max-width: 260px;
+  padding: 4px 24px 4px 6px;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+
+.pane-body {
+  display: flex;
+  align-items: flex-start;
+}
+
+.pane-body > .tree {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.outline {
+  display: none;
+  flex: 0 0 260px;
+  box-sizing: border-box;
+  width: 260px;
+  position: sticky;
+  top: var(--pane-head-h, 56px);
+  max-height: calc(100vh - 245px - var(--pane-head-h, 56px));
+  overflow-y: auto;
+  padding: 10px 6px 10px 10px;
+  border-right: 1px solid var(--border);
+}
+
+.outline-entry {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  width: 100%;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  padding: 4px 7px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.outline-entry:hover {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.outline-entry.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.outline-num {
+  flex: 0 0 auto;
+  min-width: 22px;
+  font-family: var(--mono);
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.outline-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.outline-system,
+.outline-latest {
+  font-weight: 600;
+}
+
+@media (min-width: 1000px) {
+  .outline {
+    display: block;
+  }
+}
+
+@media (max-width: 999px) {
+  .outline-select {
+    display: inline-block;
+  }
+}
+
+/* Remember measured heights so skipped messages do not snap back to the
+   estimate when they scroll out of view. */
+.pane-body .tree-node {
+  contain-intrinsic-size: auto 80px;
+}
+
+/* The reading pane scrolls on its own at every width; jumps and the outline
+   rely on it. */
+@media (max-width: 1000px) {
+  .pane.reading-pane {
+    max-height: calc(100vh - 80px);
+  }
+}
