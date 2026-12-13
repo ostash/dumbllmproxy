@@ -1781,3 +1781,39 @@ th.clickable:hover {
     max-height: calc(100vh - 80px);
   }
 }
+
+.find-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.find-input {
+  width: 190px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.find-count {
+  min-width: 52px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+::highlight(find-match) {
+  background-color: #fde68a;
+  color: inherit;
+}
+
+::highlight(find-current) {
+  background-color: #fb923c;
+  color: #1f2937;
+}
+
+.find-hit {
+  outline: 2px solid #fb923c;
+  outline-offset: 2px;
+}

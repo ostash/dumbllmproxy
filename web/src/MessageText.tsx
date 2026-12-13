@@ -6,6 +6,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { CollapsibleText } from "./CollapsibleText";
+import { useReveal } from "./reveal";
 
 type Props = {
   text: string;
@@ -17,6 +18,9 @@ type Props = {
   onToggleFormatted?: () => void;
   showToolbar?: boolean;
   full?: boolean;
+  // Search support: marks the rendered text and lets the search expand it.
+  field?: string;
+  revealKey?: string;
 };
 
 export function MessageText({
@@ -28,10 +32,13 @@ export function MessageText({
   formatted: controlledFormatted,
   onToggleFormatted,
   showToolbar = true,
-  full = false
+  full = false,
+  field,
+  revealKey
 }: Props) {
   const [internalFormatted, setInternalFormatted] = useState(defaultFormatted);
   const [expanded, setExpanded] = useState(false);
+  useReveal(revealKey, () => setExpanded(true));
   const formatted = controlledFormatted ?? internalFormatted;
   const toggleFormatted = onToggleFormatted ?? (() => setInternalFormatted((v) => !v));
   const lines = text.split("\n");
@@ -54,7 +61,7 @@ export function MessageText({
       )}
       {formatted ? (
         <>
-          <div className={`markdown${long && !expanded ? " markdown-collapsed" : ""}`}>
+          <div className={`markdown${long && !expanded ? " markdown-collapsed" : ""}`} data-field={field}>
             <ReactMarkdown
               remarkPlugins={[remarkGfm]}
               rehypePlugins={[[rehypeHighlight, { detect: false }]]}
@@ -88,9 +95,18 @@ export function MessageText({
           )}
         </>
       ) : full ? (
-        <pre className={className}>{text}</pre>
+        <pre className={className} data-field={field}>
+          {text}
+        </pre>
       ) : (
-        <CollapsibleText text={text} maxLines={maxLines} maxChars={maxChars} className={className} />
+        <CollapsibleText
+          text={text}
+          maxLines={maxLines}
+          maxChars={maxChars}
+          className={className}
+          field={field}
+          revealKey={revealKey}
+        />
       )}
     </div>
   );

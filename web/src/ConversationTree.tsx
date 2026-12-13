@@ -17,6 +17,7 @@ import {
 import { CollapsibleText } from "./CollapsibleText";
 import { CopyButton } from "./CopyButton";
 import { MessageText } from "./MessageText";
+import { RevealContext, fieldKeys, revealKeys, useReveal, type RevealStore } from "./reveal";
 
 type Props = {
   roots: ConversationNode[];
@@ -28,6 +29,8 @@ type Props = {
   // same source id; it turns the label off there.
   showSourceRequest?: boolean;
   density?: Density;
+  // Lets the request inspector's search open collapsed material.
+  revealStore?: RevealStore;
 };
 
 export function ConversationTree({
@@ -37,7 +40,8 @@ export function ConversationTree({
   onSelect,
   onOpenRequest,
   showSourceRequest = true,
-  density = "all"
+  density = "all",
+  revealStore
 }: Props) {
   const fullRoots = useMemo(() => buildDisplayTree(roots), [roots]);
   const toolCallsById = useMemo(() => collectToolCalls(fullRoots), [fullRoots]);
@@ -46,21 +50,23 @@ export function ConversationTree({
     return <div className="empty">No parsed conversation messages. Open the payload details for raw content.</div>;
   }
   return (
-    <div className="tree">
-      {displayRoots.map((node) => (
-        <NodeRow
-          key={node.id}
-          node={node}
-          depth={0}
-          toolCallsById={toolCallsById}
-          selectedNodeId={selectedNodeId}
-          selectedRequestIds={selectedRequestIds}
-          onSelect={onSelect}
-          onOpenRequest={onOpenRequest}
-          showSourceRequest={showSourceRequest}
-        />
-      ))}
-    </div>
+    <RevealContext.Provider value={revealStore ?? null}>
+      <div className="tree">
+        {displayRoots.map((node) => (
+          <NodeRow
+            key={node.id}
+            node={node}
+            depth={0}
+            toolCallsById={toolCallsById}
+            selectedNodeId={selectedNodeId}
+            selectedRequestIds={selectedRequestIds}
+            onSelect={onSelect}
+            onOpenRequest={onOpenRequest}
+            showSourceRequest={showSourceRequest}
+          />
+        ))}
+      </div>
+    </RevealContext.Provider>
   );
 }
 
@@ -111,6 +117,7 @@ function MessageRow(rowProps: RowProps) {
   const [bodyExpanded, setBodyExpanded] = useState(node.role !== "tool");
   const [childrenExpanded, setChildrenExpanded] = useState(true);
   const [contentFormatted, setContentFormatted] = useState(node.role === "assistant");
+  useReveal(revealKeys.body(node.id), () => setBodyExpanded(true));
   const highlighted =
     !selectedNodeId &&
     selectedRequestIds.length > 0 &&
@@ -215,16 +222,18 @@ function MessageRow(rowProps: RowProps) {
                 formatted={contentFormatted}
                 onToggleFormatted={() => setContentFormatted((v) => !v)}
                 showToolbar={false}
+                field={fieldKeys.content(node.id)}
+                revealKey={revealKeys.content(node.id)}
               />
             )}
 
-            {node.reasoning && <Reasoning text={node.reasoning} />}
+            {node.reasoning && <Reasoning nodeId={node.id} text={node.reasoning} />}
 
             {toolCalls.length > 0 && (
               <div className="tool-calls">
                 {toolCalls.map((call, idx) => {
                   const results = call.id ? node.toolResultsByCallId?.[call.id] ?? [] : [];
-                  return <ToolCall key={call.id || idx} call={call} index={idx} results={results} />;
+                  return <ToolCall key={call.id || idx} nodeId={node.id} call={call} index={idx} results={results} />;
                 })}
               </div>
             )}
@@ -241,13 +250,16 @@ type LazyDetailsProps = {
   className?: string;
   summary: ReactNode;
   children: ReactNode;
+  // Opens the disclosure when the search reveals this key.
+  revealKey?: string;
 };
 
 // LazyDetails keeps closed content out of the React tree. Conversation pages
 // can contain hundreds of reasoning, tool-call and tool-result blocks, and
 // rendering hidden content is expensive.
-function LazyDetails({ className, summary, children }: LazyDetailsProps) {
+function LazyDetails({ className, summary, children, revealKey }: LazyDetailsProps) {
   const [open, setOpen] = useState(false);
+  useReveal(revealKey, () => setOpen(true));
   return (
     <details
       className={className}
@@ -261,11 +273,12 @@ function LazyDetails({ className, summary, children }: LazyDetailsProps) {
   );
 }
 
-function Reasoning({ text }: { text: string }) {
+function Reasoning({ nodeId, text }: { nodeId: string; text: string }) {
   const [formatted, setFormatted] = useState(true);
   return (
     <LazyDetails
       className="reasoning"
+      revealKey={revealKeys.reasoning(nodeId)}
       summary={
         <span className="reasoning-head">
           <span>Reasoning</span>
@@ -291,21 +304,37 @@ function Reasoning({ text }: { text: string }) {
         onToggleFormatted={() => setFormatted((v) => !v)}
         showToolbar={false}
         full
+        field={fieldKeys.reasoning(nodeId)}
       />
     </LazyDetails>
   );
 }
 
-function ToolCall({ call, index, results }: { call: ToolCallView; index: number; results: ConversationNode[] }) {
+function ToolCall({
+  nodeId,
+  call,
+  index,
+  results
+}: {
+  nodeId: string;
+  call: ToolCallView;
+  index: number;
+  results: ConversationNode[];
+}) {
   const [raw, setRaw] = useState(false);
+  // The raw JSON view has no searchable fields, so a search hit shows the formatted view.
+  useReveal(revealKeys.call(nodeId, index), () => setRaw(false));
   const rawJSON = useMemo(() => (raw ? formatToolCallJSON(call, results) : ""), [raw, call, results]);
   return (
     <LazyDetails
       className="tool-call"
+      revealKey={revealKeys.call(nodeId, index)}
       summary={
         <span className="tool-call-head">
           <span className="tool-call-index">#{index + 1}</span>
-          <span className="tool-call-name">{call.name || "(unnamed tool)"}</span>
+          <span className="tool-call-name" data-field={fieldKeys.callName(nodeId, index)}>
+            {call.name || "(unnamed tool)"}
+          </span>
           <button
             type="button"
             className="link-button format-toggle"
@@ -327,22 +356,28 @@ function ToolCall({ call, index, results }: { call: ToolCallView; index: number;
         </div>
       ) : (
         <>
-          {call.arguments !== undefined && <ToolArguments value={call.arguments} full />}
-          {results.length > 0 && <ToolResults results={results} />}
+          {call.arguments !== undefined && (
+            <div data-field={fieldKeys.callArgs(nodeId, index)}>
+              <ToolArguments value={call.arguments} full />
+            </div>
+          )}
+          {results.length > 0 && <ToolResults nodeId={nodeId} callIndex={index} results={results} />}
         </>
       )}
     </LazyDetails>
   );
 }
 
-function ToolResults({ results }: { results: ConversationNode[] }) {
+function ToolResults({ nodeId, callIndex, results }: { nodeId: string; callIndex: number; results: ConversationNode[] }) {
   return (
     <div className="tool-result-group">
-      {results.map((result) => (
+      {results.map((result, k) => (
         <div className="tool-result" key={result.id}>
           <div className="tool-result-label">Result</div>
           {result.content ? (
-            <pre className="tool-result-content">{result.content}</pre>
+            <pre className="tool-result-content" data-field={fieldKeys.callResult(nodeId, callIndex, k)}>
+              {result.content}
+            </pre>
           ) : (
             <div className="muted small">(empty result)</div>
           )}

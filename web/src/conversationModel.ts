@@ -177,3 +177,22 @@ export function buildOutline(roots: ConversationNode[]): OutlineEntry[] {
   if (latest) entries.push(latest);
   return entries;
 }
+
+// Text of tool arguments as the inspector renders it: one block per field when
+// a field holds multi-line text, otherwise pretty-printed JSON. The search
+// index and the tool call view must agree so that the n-th hit in the data is
+// the n-th hit on screen.
+export function toolArgumentsText(value: unknown): string {
+  if (value === undefined || value === null || value === "") return "";
+  const parsed = parseToolArguments(value);
+  if (typeof parsed === "string") return parsed;
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const entries = Object.entries(parsed as Record<string, unknown>);
+    if (entries.some(([, field]) => typeof field === "string" && field.includes("\n"))) {
+      return entries
+        .map(([key, field]) => key + (typeof field === "string" ? field : (JSON.stringify(field) ?? String(field))))
+        .join("");
+    }
+  }
+  return formatToolArguments(value) ?? "";
+}
