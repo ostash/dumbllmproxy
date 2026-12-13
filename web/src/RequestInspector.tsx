@@ -380,6 +380,7 @@ export function RequestInspector({
             roots={roots}
             selectedNodeId={selectedNodeId}
             selectedRequestIds={[]}
+            showSourceRequest={false}
             onSelect={(node) => setSelectedNodeId(node.id)}
           />
         ) : (

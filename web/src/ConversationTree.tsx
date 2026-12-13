@@ -14,6 +14,9 @@ type Props = {
   selectedRequestIds: number[];
   onSelect: (node: ConversationNode) => void;
   onOpenRequest?: (requestId: number) => void;
+  // The request inspector shows one request, so every message would carry the
+  // same source id; it turns the label off there.
+  showSourceRequest?: boolean;
 };
 
 type DisplayNode = Omit<ConversationNode, "children"> & {
@@ -21,7 +24,14 @@ type DisplayNode = Omit<ConversationNode, "children"> & {
   toolResultsByCallId?: Record<string, ConversationNode[]>;
 };
 
-export function ConversationTree({ roots, selectedNodeId, selectedRequestIds, onSelect, onOpenRequest }: Props) {
+export function ConversationTree({
+  roots,
+  selectedNodeId,
+  selectedRequestIds,
+  onSelect,
+  onOpenRequest,
+  showSourceRequest = true
+}: Props) {
   const displayRoots = useMemo(() => buildDisplayTree(roots), [roots]);
   const toolCallsById = useMemo(() => collectToolCalls(displayRoots), [displayRoots]);
   if (roots.length === 0) {
@@ -39,6 +49,7 @@ export function ConversationTree({ roots, selectedNodeId, selectedRequestIds, on
           selectedRequestIds={selectedRequestIds}
           onSelect={onSelect}
           onOpenRequest={onOpenRequest}
+          showSourceRequest={showSourceRequest}
         />
       ))}
     </div>
@@ -55,9 +66,19 @@ type RowProps = {
   selectedRequestIds: number[];
   onSelect: (node: ConversationNode) => void;
   onOpenRequest?: (requestId: number) => void;
+  showSourceRequest: boolean;
 };
 
-function NodeRow({ node, depth, toolCallsById, selectedNodeId, selectedRequestIds, onSelect, onOpenRequest }: RowProps) {
+function NodeRow({
+  node,
+  depth,
+  toolCallsById,
+  selectedNodeId,
+  selectedRequestIds,
+  onSelect,
+  onOpenRequest,
+  showSourceRequest
+}: RowProps) {
   const [bodyExpanded, setBodyExpanded] = useState(node.role !== "tool");
   const [childrenExpanded, setChildrenExpanded] = useState(true);
   const [contentFormatted, setContentFormatted] = useState(node.role === "assistant");
@@ -117,7 +138,7 @@ function NodeRow({ node, depth, toolCallsById, selectedNodeId, selectedRequestId
               {contentFormatted ? "show raw" : "show formatted"}
             </button>
           )}
-          {onOpenRequest ? (
+          {!showSourceRequest ? null : onOpenRequest ? (
             <button
               className="request-link"
               onClick={(e) => {
@@ -192,6 +213,7 @@ function NodeRow({ node, depth, toolCallsById, selectedNodeId, selectedRequestId
             selectedRequestIds={selectedRequestIds}
             onSelect={onSelect}
             onOpenRequest={onOpenRequest}
+            showSourceRequest={showSourceRequest}
           />
         ))}
     </div>
