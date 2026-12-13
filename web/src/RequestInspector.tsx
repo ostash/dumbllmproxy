@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import type { RequestDetail } from "./types";
-import { ConversationTree } from "./ConversationTree";
+import { ConversationPane } from "./ConversationPane";
 import { PayloadView } from "./PayloadView";
 import { JSONView } from "./JSONView";
 import { ExtractedHeaders } from "./ExtractedHeaders";
@@ -68,7 +68,6 @@ export function RequestInspector({
   const [detail, setDetail] = useState<RequestDetail | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | undefined>();
   const [paneMode, setPaneMode] = useState<PaneMode>("conversation");
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -81,7 +80,6 @@ export function RequestInspector({
     if (lastRequestId.current !== requestId) {
       lastRequestId.current = requestId;
       setDetail(null);
-      setSelectedNodeId(undefined);
       setPaneMode("conversation");
       setConfirmingDelete(false);
       setDeleting(false);
@@ -151,6 +149,22 @@ export function RequestInspector({
     formatDuration(detail.started_at, detail.completed_at),
     `${headerCount} extracted header${headerCount === 1 ? "" : "s"}`
   ].filter(Boolean).join(" · ");
+
+  const modeSwitch = (
+    <div className="segmented">
+      <button
+        className={paneMode === "conversation" ? "active" : ""}
+        onClick={() => setPaneMode("conversation")}
+        disabled={!hasConversation}
+        title={hasConversation ? "Show conversation" : "No parsed conversation for this request"}
+      >
+        Conversation
+      </button>
+      <button className={paneMode === "payload" ? "active" : ""} onClick={() => setPaneMode("payload")}>
+        Payload
+      </button>
+    </div>
+  );
 
   return (
     <main className="page inspector-page">
@@ -355,35 +369,14 @@ export function RequestInspector({
         </div>
       </details>
 
-      <section className="pane">
-        <div className="pane-head">
-          <h2>{paneMode === "conversation" ? "Conversation" : "Payload"}</h2>
-          <div className="segmented">
-            <button
-              className={paneMode === "conversation" ? "active" : ""}
-              onClick={() => setPaneMode("conversation")}
-              disabled={!hasConversation}
-              title={hasConversation ? "Show conversation" : "No parsed conversation for this request"}
-            >
-              Conversation
-            </button>
-            <button
-              className={paneMode === "payload" ? "active" : ""}
-              onClick={() => setPaneMode("payload")}
-            >
-              Payload
-            </button>
+      {paneMode === "conversation" ? (
+        <ConversationPane key={detail.id} roots={roots} modeSwitch={modeSwitch} />
+      ) : (
+        <section className="pane">
+          <div className="pane-head">
+            <h2>Payload</h2>
+            {modeSwitch}
           </div>
-        </div>
-        {paneMode === "conversation" ? (
-          <ConversationTree
-            roots={roots}
-            selectedNodeId={selectedNodeId}
-            selectedRequestIds={[]}
-            showSourceRequest={false}
-            onSelect={(node) => setSelectedNodeId(node.id)}
-          />
-        ) : (
           <div className="drawer-body">
             <PayloadView
               requestBody={detail.request_body}
@@ -393,8 +386,8 @@ export function RequestInspector({
               rawResponseBody={detail.raw_response_body}
             />
           </div>
-        )}
-      </section>
+        </section>
+      )}
     </main>
   );
 }

@@ -3,7 +3,17 @@
 
 import { useMemo, useState, type ReactNode } from "react";
 import type { ConversationNode } from "./types";
-import { prettyJSON } from "./format";
+import {
+  applyDensity,
+  buildDisplayTree,
+  formatToolArguments,
+  parseToolArguments,
+  parseToolCalls,
+  GAP_ROLE,
+  type Density,
+  type DisplayNode,
+  type ToolCallView
+} from "./conversationModel";
 import { CollapsibleText } from "./CollapsibleText";
 import { CopyButton } from "./CopyButton";
 import { MessageText } from "./MessageText";
@@ -17,11 +27,7 @@ type Props = {
   // The request inspector shows one request, so every message would carry the
   // same source id; it turns the label off there.
   showSourceRequest?: boolean;
-};
-
-type DisplayNode = Omit<ConversationNode, "children"> & {
-  children: DisplayNode[];
-  toolResultsByCallId?: Record<string, ConversationNode[]>;
+  density?: Density;
 };
 
 export function ConversationTree({
@@ -30,10 +36,12 @@ export function ConversationTree({
   selectedRequestIds,
   onSelect,
   onOpenRequest,
-  showSourceRequest = true
+  showSourceRequest = true,
+  density = "all"
 }: Props) {
-  const displayRoots = useMemo(() => buildDisplayTree(roots), [roots]);
-  const toolCallsById = useMemo(() => collectToolCalls(displayRoots), [displayRoots]);
+  const fullRoots = useMemo(() => buildDisplayTree(roots), [roots]);
+  const toolCallsById = useMemo(() => collectToolCalls(fullRoots), [fullRoots]);
+  const displayRoots = useMemo(() => applyDensity(fullRoots, density), [fullRoots, density]);
   if (roots.length === 0) {
     return <div className="empty">No parsed conversation messages. Open the payload details for raw content.</div>;
   }
@@ -69,16 +77,37 @@ type RowProps = {
   showSourceRequest: boolean;
 };
 
-function NodeRow({
-  node,
-  depth,
-  toolCallsById,
-  selectedNodeId,
-  selectedRequestIds,
-  onSelect,
-  onOpenRequest,
-  showSourceRequest
-}: RowProps) {
+function NodeRow(props: RowProps) {
+  return props.node.role === GAP_ROLE ? <GapRow {...props} /> : <MessageRow {...props} />;
+}
+
+function NodeChildren({ node, depth, ...rest }: RowProps) {
+  return (
+    <>
+      {(node.children ?? []).map((child) => (
+        <NodeRow key={child.id} node={child} depth={depth} {...rest} />
+      ))}
+    </>
+  );
+}
+
+// GapRow marks where density hid messages. It is not interactive.
+function GapRow(props: RowProps) {
+  const { node, depth } = props;
+  const count = node.gapCount ?? 0;
+  return (
+    <div className="tree-branch">
+      <div className="tree-gap" style={{ marginLeft: depth * 18 }}>
+        · {count} {count === 1 ? "step" : "steps"} hidden
+      </div>
+      <NodeChildren {...props} />
+    </div>
+  );
+}
+
+function MessageRow(rowProps: RowProps) {
+  const { node, depth, toolCallsById, selectedNodeId, selectedRequestIds, onSelect, onOpenRequest, showSourceRequest } =
+    rowProps;
   const [bodyExpanded, setBodyExpanded] = useState(node.role !== "tool");
   const [childrenExpanded, setChildrenExpanded] = useState(true);
   const [contentFormatted, setContentFormatted] = useState(node.role === "assistant");
@@ -202,20 +231,7 @@ function NodeRow({
         )}
       </div>
 
-      {childrenExpanded &&
-        children.map((child) => (
-          <NodeRow
-            key={child.id}
-            node={child}
-            depth={childDepth}
-            toolCallsById={toolCallsById}
-            selectedNodeId={selectedNodeId}
-            selectedRequestIds={selectedRequestIds}
-            onSelect={onSelect}
-            onOpenRequest={onOpenRequest}
-            showSourceRequest={showSourceRequest}
-          />
-        ))}
+      {childrenExpanded && <NodeChildren {...rowProps} depth={childDepth} />}
     </div>
   );
 }
@@ -335,24 +351,6 @@ function ToolResults({ results }: { results: ConversationNode[] }) {
   );
 }
 
-type ToolCallView = { id?: string; type?: string; name?: string; arguments?: unknown };
-
-function parseToolArguments(value: unknown): unknown {
-  if (typeof value !== "string") return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return value;
-  }
-}
-
-function formatToolArguments(value: unknown): string | undefined {
-  if (value === undefined) return undefined;
-  const parsed = parseToolArguments(value);
-  if (typeof parsed === "string") return parsed;
-  return prettyJSON(parsed);
-}
-
 function formatToolCallJSON(call: ToolCallView, results: ConversationNode[]): string {
   const payload: Record<string, unknown> = {};
   if (call.id !== undefined) payload.id = call.id;
@@ -415,24 +413,6 @@ function ToolArguments({ value, full = false }: { value: unknown; full?: boolean
   return full ? <pre>{text}</pre> : <CollapsibleText text={text} maxLines={20} maxChars={4000} />;
 }
 
-function parseToolCalls(value: unknown): ToolCallView[] {
-  if (!value) return [];
-  const list = Array.isArray(value) ? value : [];
-  return list.map((item) => {
-    if (item && typeof item === "object") {
-      const obj = item as Record<string, unknown>;
-      const fn = (obj.function ?? {}) as Record<string, unknown>;
-      return {
-        id: typeof obj.id === "string" ? obj.id : undefined,
-        type: typeof obj.type === "string" ? obj.type : undefined,
-        name: typeof fn.name === "string" ? fn.name : undefined,
-        arguments: fn.arguments
-      };
-    }
-    return { arguments: item };
-  });
-}
-
 function collectToolCalls(roots: DisplayNode[]): Map<string, ToolCallInfo> {
   const out = new Map<string, ToolCallInfo>();
   const visit = (node: DisplayNode) => {
@@ -445,40 +425,4 @@ function collectToolCalls(roots: DisplayNode[]): Map<string, ToolCallInfo> {
   };
   roots.forEach(visit);
   return out;
-}
-
-function buildDisplayTree(roots: ConversationNode[]): DisplayNode[] {
-  return roots.map((node) => {
-    const display: DisplayNode = {
-      ...node,
-      children: buildDisplayTree(node.children ?? [])
-    };
-    if (display.role !== "assistant") {
-      return display;
-    }
-    const callIds = new Set(
-      parseToolCalls(display.tool_calls)
-        .map((call) => call.id)
-        .filter((id): id is string => Boolean(id))
-    );
-    if (callIds.size === 0 || display.children.length === 0) {
-      return display;
-    }
-
-    const results: Record<string, ConversationNode[]> = {};
-    let rest = display.children;
-    while (rest.length > 0) {
-      const first = rest[0];
-      if (first.role !== "tool" || !first.tool_call_id || !callIds.has(first.tool_call_id)) {
-        break;
-      }
-      (results[first.tool_call_id] ??= []).push(first);
-      rest = first.children ?? [];
-    }
-    if (Object.keys(results).length > 0) {
-      display.toolResultsByCallId = results;
-      display.children = rest;
-    }
-    return display;
-  });
 }

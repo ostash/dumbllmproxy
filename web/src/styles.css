@@ -1653,3 +1653,24 @@ th.clickable:hover {
     grid-column: span 2;
   }
 }
+
+.pane-head.reading-head {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.pane-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tree-gap {
+  margin: 2px 0;
+  padding: 3px 9px 3px 35px;
+  color: var(--muted);
+  font-size: 12px;
+  opacity: 0.8;
+  user-select: none;
+}
