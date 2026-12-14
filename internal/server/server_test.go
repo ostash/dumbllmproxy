@@ -4,6 +4,7 @@
 package server_test
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"io"
@@ -457,6 +458,72 @@ func TestAPIAndStatic(t *testing.T) {
 }
 
 func int64Ptr(v int64) *int64 { return &v }
+
+func TestAPIResponsesAreGzipped(t *testing.T) {
+	cfg := &config.Config{
+		Proxy: config.ProxyConfig{Listen: "127.0.0.1:0", Database: filepath.Join(t.TempDir(), "test.db")},
+		Upstreams: []config.UpstreamConfig{{
+			Name: "test", Prefix: "/open", BaseURL: "https://example.com", Parser: "none", Pricing: "none",
+		}},
+	}
+	cfg.SetDefaults()
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(cfg.Proxy.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reqBody := `{"text":"` + strings.Repeat("compressible ", 2000) + `"}`
+	id, err := st.SaveRequest(context.Background(), &store.RequestRecord{
+		StartedAt:   time.Now().UTC(),
+		Method:      "POST",
+		Endpoint:    "/open/v1/x",
+		Provider:    "test",
+		StatusCode:  200,
+		RequestBody: []byte(reqBody),
+		Parser:      "none",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := proxy.New(cfg, st, log.New(io.Discard, "", 0))
+	srv, err := server.New(cfg, st, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/requests/"+strconv.FormatInt(id, 10), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Accept-Encoding", "gzip")
+	// RoundTrip directly: http.Client would decompress and hide the header.
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if got := resp.Header.Get("Content-Encoding"); got != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want gzip", got)
+	}
+	zr, err := gzip.NewReader(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bodies struct {
+		RequestBody string `json:"request_body"`
+	}
+	if err := json.NewDecoder(zr).Decode(&bodies); err != nil {
+		t.Fatal(err)
+	}
+	if bodies.RequestBody != reqBody {
+		t.Fatal("request body changed through gzip")
+	}
+}
 
 func TestStaticMissingAssetReturns404(t *testing.T) {
 	cfg := &config.Config{

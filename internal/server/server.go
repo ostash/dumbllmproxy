@@ -23,15 +23,22 @@ import (
 	"dumbllmproxy/internal/proxy"
 	"dumbllmproxy/internal/store"
 	"dumbllmproxy/web"
+
+	"github.com/klauspost/compress/gzhttp"
 )
 
 type Server struct {
-	cfg    *config.Config
-	store  *store.Store
-	proxy  *proxy.Handler
-	api    *http.ServeMux
-	static http.Handler
-	fsys   fs.FS
+	cfg   *config.Config
+	store *store.Store
+	proxy *proxy.Handler
+	api   *http.ServeMux
+	// apiHandler and staticHandler wrap api and the static file server with
+	// gzip. The proxy path is never wrapped: it must stream upstream bytes
+	// unchanged.
+	apiHandler    http.Handler
+	staticHandler http.Handler
+	static        http.Handler
+	fsys          fs.FS
 	// hasIndex is false when the frontend was never built (only the committed
 	// placeholder is embedded). The UI then explains how to build it instead of
 	// returning a bare 404.
@@ -65,6 +72,8 @@ func New(cfg *config.Config, st *store.Store, p *proxy.Handler) (*Server, error)
 	s.api.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})
+	s.apiHandler = gzhttp.GzipHandler(s.api)
+	s.staticHandler = gzhttp.GzipHandler(http.HandlerFunc(s.serveStatic))
 	return s, nil
 }
 
@@ -75,11 +84,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/"):
-		s.api.ServeHTTP(w, r)
+		s.apiHandler.ServeHTTP(w, r)
 	case s.cfg.MatchUpstream(r.URL.Path) != nil:
 		s.proxy.ServeHTTP(w, r)
 	default:
-		s.serveStatic(w, r)
+		s.staticHandler.ServeHTTP(w, r)
 	}
 }
 
