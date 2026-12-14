@@ -73,13 +73,16 @@ export type SessionDetail = {
   conversation: { roots: ConversationNode[] };
 };
 
+export type RequestBodies = {
+  request_body: string;
+  response_body: string;
+  raw_response_body?: string;
+};
+
 export type RequestDetail = RequestSummary & {
   request_content_type?: string;
   response_content_type?: string;
   metadata_json?: string;
-  request_body: string;
-  response_body: string;
-  raw_response_body?: string;
   usage_json?: string;
   conversation?: { roots: ConversationNode[] };
   cache_read_tokens?: number;

@@ -422,7 +422,10 @@ func TestAPIAndStatic(t *testing.T) {
 	if err := json.Unmarshal(detailBody, &reqDetail); err != nil {
 		t.Fatal(err)
 	}
-	if reqDetail.RequestBody != reqBody || reqDetail.ResponseBody != respBody {
+	if reqDetail.RequestBody != "" || reqDetail.ResponseBody != "" || reqDetail.RawResponseBody != "" {
+		t.Fatalf("request detail should not carry bodies: %#v", reqDetail)
+	}
+	if reqDetail.ID != id {
 		t.Fatalf("unexpected request detail: %#v", reqDetail)
 	}
 	if len(reqDetail.Conversation.Roots) == 0 {
@@ -435,6 +438,31 @@ func TestAPIAndStatic(t *testing.T) {
 	}
 	if len(raw["conversation"]) == 0 || raw["conversation"][0] != '{' {
 		t.Fatalf("expected conversation tree object, got %s", raw["conversation"])
+	}
+
+	resp, err = http.Get(ts.URL + "/api/requests/" + strconv.FormatInt(id, 10) + "/bodies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bodies struct {
+		RequestBody  string `json:"request_body"`
+		ResponseBody string `json:"response_body"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&bodies); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if bodies.RequestBody != reqBody || bodies.ResponseBody != respBody {
+		t.Fatalf("unexpected request bodies: %#v", bodies)
+	}
+
+	resp, err = http.Get(ts.URL + "/api/requests/999999/bodies")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing request bodies: status %d, want 404", resp.StatusCode)
 	}
 
 	resp, err = http.Get(ts.URL + "/api/nope")
@@ -496,7 +524,7 @@ func TestAPIResponsesAreGzipped(t *testing.T) {
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
-	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/requests/"+strconv.FormatInt(id, 10), nil)
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/requests/"+strconv.FormatInt(id, 10)+"/bodies", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

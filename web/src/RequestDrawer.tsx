@@ -182,11 +182,10 @@ export function RequestDrawer({ requestId, onClose, onOpenRequest, onDeleted }: 
             <div className="drawer-body">
               {tab === "payload" && (
                 <PayloadView
-                  requestBody={detail.request_body}
-                  responseBody={detail.response_body}
+                  key={detail.id}
+                  requestId={detail.id}
                   streamed={detail.streamed}
                   parser={detail.parser}
-                  rawResponseBody={detail.raw_response_body}
                 />
               )}
               {tab === "http" && <HTTPTab detail={detail} />}

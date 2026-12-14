@@ -164,8 +164,8 @@ type RequestDetail struct {
 	RequestContentType  string   `json:"request_content_type,omitempty"`
 	ResponseContentType string   `json:"response_content_type,omitempty"`
 	MetadataJSON        string   `json:"metadata_json,omitempty"`
-	RequestBody         string   `json:"request_body"`
-	ResponseBody        string   `json:"response_body"`
+	RequestBody         string   `json:"request_body,omitempty"`
+	ResponseBody        string   `json:"response_body,omitempty"`
 	RawResponseBody     string   `json:"raw_response_body,omitempty"`
 	UsageJSON           string   `json:"usage_json,omitempty"`
 	CacheReadTokens     *int64   `json:"cache_read_tokens,omitempty"`

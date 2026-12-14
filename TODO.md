@@ -29,8 +29,6 @@ beyond list views; the items below are instances of the same direction.
 
 ## API and UI
 
-- Serve request and response bodies from a dedicated endpoint and load them lazily in the inspector instead of embedding
-  them in the detail response.
 - When the browser advertises `zstd` in `Accept-Encoding`, pass the stored compressed blob through with
   `Content-Encoding: zstd` instead of decompressing and re-encoding it. Fall back to server-side decompression. This
   applies only to full-copy request blobs and to responses: a delta request blob needs its dictionary and cannot be

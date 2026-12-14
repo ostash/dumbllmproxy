@@ -1,18 +1,68 @@
 // SPDX-FileCopyrightText: 2026 Viktor Ostashevskyi <ostash@ostash.kiev.ua>
 // SPDX-License-Identifier: GPL-3.0-only
 
+import { useEffect, useState } from "react";
+import { api } from "./api";
 import { JSONView } from "./JSONView";
 import { CopyButton } from "./CopyButton";
+import type { RequestBodies } from "./types";
 
 type Props = {
+  requestId: number;
+  // Changing refreshKey fetches the bodies again.
+  refreshKey?: number;
+  streamed: boolean;
+  parser: string;
+};
+
+// PayloadView fetches the request and response bodies itself: the request
+// detail leaves them out, so the conversation view never downloads them.
+export function PayloadView({ requestId, refreshKey, streamed, parser }: Props) {
+  const [bodies, setBodies] = useState<RequestBodies | null>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    setError("");
+    api
+      .requestBodies(requestId)
+      .then((b) => {
+        if (!cancelled) setBodies(b);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [requestId, refreshKey]);
+
+  if (error) return <div className="error-box">{error}</div>;
+  if (!bodies) return <div className="empty">Loading payload…</div>;
+  return (
+    <PayloadSections
+      requestBody={bodies.request_body}
+      responseBody={bodies.response_body}
+      rawResponseBody={bodies.raw_response_body}
+      streamed={streamed}
+      parser={parser}
+    />
+  );
+}
+
+function PayloadSections({
+  requestBody,
+  responseBody,
+  streamed,
+  parser,
+  rawResponseBody
+}: {
   requestBody?: string;
   responseBody?: string;
   streamed: boolean;
   parser: string;
   rawResponseBody?: string;
-};
-
-export function PayloadView({ requestBody, responseBody, streamed, parser, rawResponseBody }: Props) {
+}) {
   return (
     <>
       <section>

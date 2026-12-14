@@ -379,11 +379,11 @@ export function RequestInspector({
           </div>
           <div className="drawer-body">
             <PayloadView
-              requestBody={detail.request_body}
-              responseBody={detail.response_body}
+              key={detail.id}
+              requestId={detail.id}
+              refreshKey={refreshKey}
               streamed={detail.streamed}
               parser={detail.parser}
-              rawResponseBody={detail.raw_response_body}
             />
           </div>
         </section>

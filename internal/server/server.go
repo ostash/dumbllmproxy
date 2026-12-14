@@ -66,6 +66,7 @@ func New(cfg *config.Config, st *store.Store, p *proxy.Handler) (*Server, error)
 	s.api.HandleFunc("GET /api/sessions/{id}", s.handleSession)
 	s.api.HandleFunc("GET /api/requests", s.handleRequests)
 	s.api.HandleFunc("GET /api/requests/{id}", s.handleRequest)
+	s.api.HandleFunc("GET /api/requests/{id}/bodies", s.handleRequestBodies)
 	s.api.HandleFunc("DELETE /api/requests/{id}", s.handleDeleteRequest)
 	s.api.HandleFunc("POST /api/requests/delete", s.handleDeleteRequests)
 	s.api.HandleFunc("GET /api/facets", s.handleFacets)
@@ -371,24 +372,41 @@ func parseBoolParam(value string) (*bool, error) {
 	}
 }
 
+// requestResponse is the request detail without its bodies, which the
+// conversation already covers. The payload view loads them from
+// /api/requests/{id}/bodies when it is opened.
 type requestResponse struct {
 	*store.RequestDetail
 	Conversation conversation.Tree `json:"conversation"`
 }
 
-func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
+type requestBodiesResponse struct {
+	RequestBody     string `json:"request_body"`
+	ResponseBody    string `json:"response_body"`
+	RawResponseBody string `json:"raw_response_body,omitempty"`
+}
+
+func (s *Server) loadRequest(w http.ResponseWriter, r *http.Request) (*store.RequestDetail, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request id")
-		return
+		return nil, false
 	}
 	detail, err := s.store.GetRequest(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "request not found")
-			return
+			return nil, false
 		}
 		writeError(w, http.StatusInternalServerError, err.Error())
+		return nil, false
+	}
+	return detail, true
+}
+
+func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
+	detail, ok := s.loadRequest(w, r)
+	if !ok {
 		return
 	}
 	tree := conversation.Build([]store.RequestForTree{{
@@ -402,9 +420,22 @@ func (s *Server) handleRequest(w http.ResponseWriter, r *http.Request) {
 	if tree.Roots == nil {
 		tree.Roots = []*conversation.Node{}
 	}
+	detail.RequestBody, detail.ResponseBody, detail.RawResponseBody = "", "", ""
 	writeJSON(w, http.StatusOK, requestResponse{
 		RequestDetail: detail,
 		Conversation:  tree,
+	})
+}
+
+func (s *Server) handleRequestBodies(w http.ResponseWriter, r *http.Request) {
+	detail, ok := s.loadRequest(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, requestBodiesResponse{
+		RequestBody:     detail.RequestBody,
+		ResponseBody:    detail.ResponseBody,
+		RawResponseBody: detail.RawResponseBody,
 	})
 }
 

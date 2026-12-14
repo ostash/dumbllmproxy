@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Viktor Ostashevskyi <ostash@ostash.kiev.ua>
 // SPDX-License-Identifier: GPL-3.0-only
 
-import type { Facets, RequestDetail, RequestSummary, SessionDetail, SessionSummary } from "./types";
+import type { Facets, RequestBodies, RequestDetail, RequestSummary, SessionDetail, SessionSummary } from "./types";
 
 export type ListParams = {
   limit?: number;
@@ -70,6 +70,7 @@ export const api = {
   requests: (params: ListParams = {}) =>
     getJSON<ListResult<{ requests: RequestSummary[] }>>(withQuery("/api/requests", params)),
   request: (id: number) => getJSON<RequestDetail>(`/api/requests/${id}`),
+  requestBodies: (id: number) => getJSON<RequestBodies>(`/api/requests/${id}/bodies`),
   deleteRequest: async (id: number) => {
     const res = await fetch(`/api/requests/${id}`, { method: "DELETE" });
     if (!res.ok) {
